@@ -1,5 +1,6 @@
 package com.android.purebilibili.core.player.audio
 
+import android.os.Build
 import kotlin.math.log10
 
 /**
@@ -96,6 +97,12 @@ internal fun shouldEnableBackgroundAudioOffload(
     amplification: Float,
     monoAudioEnabled: Boolean = false,
 ): Boolean {
+    // Prefer PCM on Vivo Android 16+ to avoid background audio stalls.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+        Build.MANUFACTURER.equals("vivo", ignoreCase = true)
+    ) {
+        return false
+    }
     if (!speed.isFinite() || !amplification.isFinite()) return false
     return !monoAudioEnabled &&
         speed in 0.99f..1.01f &&
