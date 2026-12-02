@@ -1,10 +1,47 @@
 package com.android.purebilibili.feature.video.state
 
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.StuckPlayerException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlayerErrorRecoveryPolicyTest {
+
+    @Test
+    fun audioTrackErrorsUseLocalRecovery() {
+        for (errorCode in listOf(
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
+        )) {
+            assertTrue(isLocalPlaybackOutputFailure(PlaybackException(null, null, errorCode)))
+        }
+    }
+
+    @Test
+    fun localRecoveryDistinguishesActivePlaybackStallFromBufferingAndConnectionTimeouts() {
+        val stuckPlaying = PlaybackException(
+            null,
+            StuckPlayerException(StuckPlayerException.STUCK_PLAYING_NO_PROGRESS, 10_000),
+            PlaybackException.ERROR_CODE_TIMEOUT,
+        )
+        val stuckBuffering = PlaybackException(
+            null,
+            StuckPlayerException(StuckPlayerException.STUCK_BUFFERING_NO_PROGRESS, 10_000),
+            PlaybackException.ERROR_CODE_TIMEOUT,
+        )
+
+        assertTrue(isLocalPlaybackOutputFailure(stuckPlaying))
+        assertFalse(isLocalPlaybackOutputFailure(stuckBuffering))
+        assertFalse(isLocalPlaybackOutputFailure(PlaybackException(null, null, PlaybackException.ERROR_CODE_TIMEOUT)))
+        assertFalse(isLocalPlaybackOutputFailure(
+            PlaybackException(null, null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+        ))
+    }
 
     @Test
     fun networkErrorPrefersCdnSwitchWhenAlternativesExist() {

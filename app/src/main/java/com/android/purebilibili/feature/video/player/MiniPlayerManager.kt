@@ -409,19 +409,21 @@ internal fun shouldResumePlaybackOnEnterForeground(
 internal fun resolveTrackSelectionParametersForBackground(
     currentTrackSelectionParameters: androidx.media3.common.TrackSelectionParameters,
     shouldDisableVideoTrack: Boolean,
-    enableAudioOffload: Boolean = false,
 ): androidx.media3.common.TrackSelectionParameters {
     if (!shouldDisableVideoTrack) return currentTrackSelectionParameters
-    return resolveTrackSelectionParametersWithoutVideo(
-        currentTrackSelectionParameters = currentTrackSelectionParameters,
-        enableAudioOffload = enableAudioOffload,
-    )
+    // Dropping the video renderer during a lifecycle transition should preserve the audio output.
+    return resolveTrackSelectionParametersWithoutVideo(currentTrackSelectionParameters)
 }
 
 internal fun resolveTrackSelectionParametersWithoutVideo(
     currentTrackSelectionParameters: androidx.media3.common.TrackSelectionParameters,
-    enableAudioOffload: Boolean = false,
+    enableAudioOffload: Boolean? = null,
 ): androidx.media3.common.TrackSelectionParameters {
+    val parameters = currentTrackSelectionParameters.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+        .setMaxVideoSize(0, 0)
+    if (enableAudioOffload == null) return parameters.build()
+
     val offloadPreferences = TrackSelectionParameters.AudioOffloadPreferences.Builder()
         .setAudioOffloadMode(
             if (enableAudioOffload) {
@@ -433,10 +435,7 @@ internal fun resolveTrackSelectionParametersWithoutVideo(
         .setIsGaplessSupportRequired(false)
         .setIsSpeedChangeSupportRequired(false)
         .build()
-    return currentTrackSelectionParameters
-        .buildUpon()
-        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
-        .setMaxVideoSize(0, 0)
+    return parameters
         .setAudioOffloadPreferences(offloadPreferences)
         .build()
 }
@@ -1334,8 +1333,7 @@ class MiniPlayerManager private constructor(private val context: Context) :
     private fun syncAudioOffloadForVideoDisabledPlayer(target: Player) {
         if (remoteAudio.active || target !== player) return
         val inAudioOnlyState =
-            (savedTrackParams != null && backgroundOptimizationPlayer === target) ||
-                audioModeTrackParameters?.player?.get() === target ||
+            audioModeTrackParameters?.player?.get() === target ||
                 detachedAudioTrackParameters?.player?.get() === target
         if (!inAudioOnlyState) return
         val current = target.trackSelectionParameters
@@ -1779,7 +1777,6 @@ class MiniPlayerManager private constructor(private val context: Context) :
         currentPlayer.trackSelectionParameters = resolveTrackSelectionParametersForBackground(
             currentTrackSelectionParameters = currentPlayer.trackSelectionParameters,
             shouldDisableVideoTrack = true,
-            enableAudioOffload = shouldKeepBackgroundAudio && shouldEnableAudioOffloadForPlayer(currentPlayer),
         )
         if (shouldClearVideoSurfaceOnEnterBackground(shouldDisableVideoTrack = true)) {
             currentPlayer.clearVideoSurface()

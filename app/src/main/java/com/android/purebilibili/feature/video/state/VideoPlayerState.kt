@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import coil3.imageLoader
@@ -841,6 +842,15 @@ class VideoPlayerState(
     }
 
     private val analyticsListener = object : AnalyticsListener {
+        private var lastAudioTrackOffloaded: Boolean? = null
+
+        override fun onAudioTrackInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            audioTrackConfig: AudioSink.AudioTrackConfig,
+        ) {
+            lastAudioTrackOffloaded = audioTrackConfig.offload
+        }
+
         override fun onVideoInputFormatChanged(
             eventTime: AnalyticsListener.EventTime,
             format: Format,
@@ -994,7 +1004,12 @@ class VideoPlayerState(
                 )
             }
             appendDiagnosticEvent("audioSinkError=${audioSinkError.javaClass.simpleName}")
-            Logger.e("VideoPlayerState", "Audio sink error", audioSinkError)
+            val writeCode = (audioSinkError as? AudioSink.WriteException)?.errorCode
+            Logger.e(
+                "VideoPlayerState",
+                "Audio sink error: writeCode=$writeCode, lastTrackOffloaded=$lastAudioTrackOffloaded",
+                audioSinkError,
+            )
         }
     }
     
@@ -1473,6 +1488,8 @@ fun rememberVideoPlayerState(
                 holder.recordDiagnosticEvent(
                     "playerError code=$errorCodeName cause=${causeName ?: "unknown"}"
                 )
+
+                if (isLocalPlaybackOutputFailure(error)) return
 
                 val currentState = viewModel.uiState.value
                 // A new load may still have the old media item's error attached.

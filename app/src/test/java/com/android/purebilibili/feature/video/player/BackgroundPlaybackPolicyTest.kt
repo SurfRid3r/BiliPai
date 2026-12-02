@@ -703,12 +703,11 @@ class BackgroundPlaybackPolicyTest {
     }
 
     @Test
-    fun backgroundTrackSelectionEnablesHardwareAudioOffloadWhenRequested() {
+    fun listenVideoTrackSelectionChangesHardwareAudioOffloadWhenRequested() {
         val current = TrackSelectionParameters.Builder().build()
 
-        val enabled = resolveTrackSelectionParametersForBackground(
+        val enabled = resolveTrackSelectionParametersWithoutVideo(
             currentTrackSelectionParameters = current,
-            shouldDisableVideoTrack = true,
             enableAudioOffload = true,
         )
         assertTrue(enabled.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO))
@@ -726,6 +725,23 @@ class BackgroundPlaybackPolicyTest {
             TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED,
             disabled.audioOffloadPreferences.audioOffloadMode,
         )
+    }
+
+    @Test
+    fun backgroundTrackSelectionPreservesExistingAudioOutputPreferences() {
+        val offloadPreferences = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
+            .setIsGaplessSupportRequired(true)
+            .build()
+        val current = TrackSelectionParameters.Builder()
+            .setAudioOffloadPreferences(offloadPreferences)
+            .build()
+
+        val result = resolveTrackSelectionParametersForBackground(current, shouldDisableVideoTrack = true)
+
+        assertTrue(result.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO))
+        assertFalse(result.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO))
+        assertEquals(offloadPreferences, result.audioOffloadPreferences)
     }
 
     @Test
