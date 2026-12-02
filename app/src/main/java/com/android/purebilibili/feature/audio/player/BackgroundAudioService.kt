@@ -16,6 +16,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -39,7 +40,11 @@ import com.android.purebilibili.core.player.SharedPlaybackRepository
 import com.android.purebilibili.core.player.SharedPlaybackRequest
 import com.android.purebilibili.core.player.audio.AudioOutputDeviceInfo
 import com.android.purebilibili.core.player.audio.AudioOutputRouteMonitor
+import com.android.purebilibili.core.player.audio.PlaybackAudioOutputRecovery
+import com.android.purebilibili.core.player.audio.isLocalPlaybackOutputFailure
 import com.android.purebilibili.core.player.audio.resolveRouteAwareAudioQualityPreference
+import com.android.purebilibili.core.player.audio.setBackgroundAudioOffload
+import com.android.purebilibili.core.player.audio.shouldEnableBackgroundAudioOffload
 import com.android.purebilibili.core.store.MultiProcessPreferences
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.util.MediaUtils
@@ -87,6 +92,7 @@ class BackgroundAudioService : MediaLibraryService() {
     private var preparing: SettableFuture<SessionResult>? = null
     private var nextLoad: Job? = null
     private var errorRecovery: Job? = null
+    private val playbackAudioOutputRecovery = PlaybackAudioOutputRecovery()
     private var retriedMediaId: String? = null
     private var pauseRelease: Job? = null
     private var sleepTimerJob: Job? = null
@@ -1032,7 +1038,7 @@ class BackgroundAudioService : MediaLibraryService() {
                 }
             }
         }
-        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+        override fun onPlayerError(error: PlaybackException) {
             preparing?.set(SessionResult(SessionResult.RESULT_ERROR_IO))
             preparing = null
             val current = currentSnapshot()
@@ -1041,11 +1047,7 @@ class BackgroundAudioService : MediaLibraryService() {
                 scope.launch { closeSession() }
                 return
             }
-            player.pause()
-            if (failedItem == null || retriedMediaId == failedItem.mediaId || errorRecovery?.isActive == true) return
-            retriedMediaId = failedItem.mediaId
-            val ticket = generation
-            val failedSource = failedItem.localConfiguration?.tag as? AudioSource
+            val failedSource = failedItem?.localConfiguration?.tag as? AudioSource
             val rendererError = error as? ExoPlaybackException
             val preferStandardAudio = failedSource != null && isPremiumAudioPlaybackFailure(
                 errorCode = error.errorCode,
@@ -1053,6 +1055,16 @@ class BackgroundAudioService : MediaLibraryService() {
                 rendererName = rendererError?.rendererName,
                 rendererSampleMimeType = rendererError?.rendererFormat?.sampleMimeType,
             )
+            if (isLocalPlaybackOutputFailure(error) && !preferStandardAudio) {
+                if (playbackAudioOutputRecovery.retry(player, error)) {
+                    Logger.w("BackgroundAudio", "Recreating the audio output for the current media: ${error.errorCodeName}")
+                }
+                return
+            }
+            player.pause()
+            if (failedItem == null || retriedMediaId == failedItem.mediaId || errorRecovery?.isActive == true) return
+            retriedMediaId = failedItem.mediaId
+            val ticket = generation
             errorRecovery = scope.launch {
                 try {
                     val media = resolve(
@@ -1167,28 +1179,17 @@ class BackgroundAudioService : MediaLibraryService() {
         val preset = lastAudioOutputDevice.profileStorageKey()?.let(audioEffectPrefs.devicePresets::get)
             ?: audioEffectPrefs.preset
         val amplification = if (routeLimitedAmplification) 1f else audioEffectPrefs.amplification
-        val offloadEnabled = com.android.purebilibili.core.player.audio.shouldEnableBackgroundAudioOffload(
-            speed = player.playbackParameters.speed,
-            preset = preset,
-            amplification = amplification,
-            monoAudioEnabled = audioEffectPrefs.monoAudioEnabled,
-        )
-        val offloadPrefs = androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
-            .setAudioOffloadMode(
-                if (offloadEnabled) {
-                    androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-                } else {
-                    androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-                }
+        val offloadEnabled = playbackAudioOutputRecovery.allowsOffload(player) &&
+            shouldEnableBackgroundAudioOffload(
+                speed = player.playbackParameters.speed,
+                preset = preset,
+                amplification = amplification,
+                monoAudioEnabled = audioEffectPrefs.monoAudioEnabled,
             )
-            .setIsGaplessSupportRequired(false)
-            .setIsSpeedChangeSupportRequired(false)
-            .build()
         val currentParams = player.trackSelectionParameters
-        if (currentParams.audioOffloadPreferences != offloadPrefs) {
-            player.trackSelectionParameters = currentParams.buildUpon()
-                .setAudioOffloadPreferences(offloadPrefs)
-                .build()
+        val updatedParams = currentParams.buildUpon().setBackgroundAudioOffload(offloadEnabled).build()
+        if (updatedParams != currentParams) {
+            player.trackSelectionParameters = updatedParams
         }
         audioEffectController.bindOrUpdate(
             sessionId = player.audioSessionId,

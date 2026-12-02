@@ -69,7 +69,7 @@ import com.android.purebilibili.feature.plugin.SponsorBlockVideoSnapshot
 import com.android.purebilibili.feature.plugin.buildSponsorBlockSkipRecord
 import com.android.purebilibili.feature.video.controller.QualityManager
 import com.android.purebilibili.feature.video.controller.QualityPermissionResult
-import com.android.purebilibili.feature.video.state.isLocalPlaybackOutputFailure
+import com.android.purebilibili.core.player.audio.isLocalPlaybackOutputFailure
 import com.android.purebilibili.feature.video.note.VideoNoteBlock
 import com.android.purebilibili.feature.video.note.VideoNoteContentCodec
 import com.android.purebilibili.feature.video.note.VideoNoteEditorDocument
@@ -2088,7 +2088,6 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     // including switches whose network request has not completed yet.
     internal var playbackRecoveryGeneration: Long = 0L
         private set
-    private var outputRecoveryGeneration: Long? = null
     private data class PendingQualityTelemetry(
         val bvid: String,
         val cid: Long,
@@ -2934,18 +2933,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val player = exoPlayer ?: return
         val generation = playbackRecoveryGeneration
         viewModelScope.launch(Dispatchers.Main) {
-            if (exoPlayer !== player ||
-                generation != playbackRecoveryGeneration ||
-                generation == outputRecoveryGeneration ||
-                player.playerError !== error ||
-                player.currentMediaItem == null ||
-                !player.playWhenReady ||
-                player.playbackState != Player.STATE_IDLE
-            ) return@launch
-
-            outputRecoveryGeneration = generation
-            Logger.w("PlayerVM", "Repreparing the current source after a playback output error: ${error.errorCodeName}")
-            player.prepare()
+            if (exoPlayer !== player || generation != playbackRecoveryGeneration) return@launch
+            MiniPlayerManager.getInstance(getApplication<Application>()).retryPlaybackAudioOutput(player, error)
         }
     }
 

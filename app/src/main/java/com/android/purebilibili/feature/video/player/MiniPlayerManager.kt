@@ -38,6 +38,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.datasource.DataSource
@@ -57,6 +58,10 @@ import com.android.purebilibili.core.player.HiResCompatibleRenderersFactory
 import com.android.purebilibili.core.player.PlaybackHttpDataSourceFactory
 import com.android.purebilibili.core.player.PlaybackMediaCache
 import com.android.purebilibili.core.player.PlayerVolumeController
+import com.android.purebilibili.core.player.audio.PlaybackAudioOutputRecovery
+import com.android.purebilibili.core.player.audio.isLocalPlaybackOutputFailure
+import com.android.purebilibili.core.player.audio.setBackgroundAudioOffload
+import com.android.purebilibili.core.player.audio.shouldEnableBackgroundAudioOffload
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.AppThemeSettings
 import com.android.purebilibili.core.store.TokenManager
@@ -410,7 +415,9 @@ internal fun resolveTrackSelectionParametersForBackground(
     currentTrackSelectionParameters: androidx.media3.common.TrackSelectionParameters,
     shouldDisableVideoTrack: Boolean,
 ): androidx.media3.common.TrackSelectionParameters {
-    if (!shouldDisableVideoTrack) return currentTrackSelectionParameters
+    if (!shouldDisableVideoTrack || C.TRACK_TYPE_VIDEO in currentTrackSelectionParameters.disabledTrackTypes) {
+        return currentTrackSelectionParameters
+    }
     // Dropping the video renderer during a lifecycle transition should preserve the audio output.
     return resolveTrackSelectionParametersWithoutVideo(currentTrackSelectionParameters)
 }
@@ -424,19 +431,8 @@ internal fun resolveTrackSelectionParametersWithoutVideo(
         .setMaxVideoSize(0, 0)
     if (enableAudioOffload == null) return parameters.build()
 
-    val offloadPreferences = TrackSelectionParameters.AudioOffloadPreferences.Builder()
-        .setAudioOffloadMode(
-            if (enableAudioOffload) {
-                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-            } else {
-                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-            }
-        )
-        .setIsGaplessSupportRequired(false)
-        .setIsSpeedChangeSupportRequired(false)
-        .build()
     return parameters
-        .setAudioOffloadPreferences(offloadPreferences)
+        .setBackgroundAudioOffload(enableAudioOffload)
         .build()
 }
 
@@ -1321,14 +1317,23 @@ class MiniPlayerManager private constructor(private val context: Context) :
         com.android.purebilibili.core.store.player.PiliPlayerMenuStore.setAmplification(context, 1f)
     }
 
+    private val playbackAudioOutputRecovery = PlaybackAudioOutputRecovery()
+
+    internal fun retryPlaybackAudioOutput(target: Player, error: PlaybackException) {
+        if (playbackAudioOutputRecovery.retry(target, error)) {
+            Logger.w(TAG, "Recreating the audio output for the current media: ${error.errorCodeName}")
+        }
+    }
+
     private fun shouldEnableAudioOffloadForPlayer(target: Player): Boolean =
-        com.android.purebilibili.core.player.audio.shouldEnableBackgroundAudioOffload(
-            speed = target.playbackParameters.speed,
-            preset = lastAudioOutputDevice.profileStorageKey()?.let(deviceAudioEffectPresets::get)
-                ?: defaultAudioEffectPreset,
-            amplification = audioAmplification,
-            monoAudioEnabled = monoAudioEnabled,
-        )
+        playbackAudioOutputRecovery.allowsOffload(target) &&
+            shouldEnableBackgroundAudioOffload(
+                speed = target.playbackParameters.speed,
+                preset = lastAudioOutputDevice.profileStorageKey()?.let(deviceAudioEffectPresets::get)
+                    ?: defaultAudioEffectPreset,
+                amplification = audioAmplification,
+                monoAudioEnabled = monoAudioEnabled,
+            )
 
     private fun syncAudioOffloadForVideoDisabledPlayer(target: Player) {
         if (remoteAudio.active || target !== player) return
@@ -1771,15 +1776,18 @@ class MiniPlayerManager private constructor(private val context: Context) :
         requestIdlePlaybackRelease: Boolean = false
     ) {
         if (player !== currentPlayer || backgroundOptimizationPlayer !== currentPlayer) return
-        if (savedTrackParams == null) {
-            savedTrackParams = currentPlayer.trackSelectionParameters
-        }
-        currentPlayer.trackSelectionParameters = resolveTrackSelectionParametersForBackground(
-            currentTrackSelectionParameters = currentPlayer.trackSelectionParameters,
+        val currentParameters = currentPlayer.trackSelectionParameters
+        val backgroundParameters = resolveTrackSelectionParametersForBackground(
+            currentTrackSelectionParameters = currentParameters,
             shouldDisableVideoTrack = true,
         )
-        if (shouldClearVideoSurfaceOnEnterBackground(shouldDisableVideoTrack = true)) {
-            currentPlayer.clearVideoSurface()
+        if (backgroundParameters !== currentParameters) {
+            if (savedTrackParams == null) savedTrackParams = currentParameters
+            currentPlayer.trackSelectionParameters = backgroundParameters
+            if (shouldClearVideoSurfaceOnEnterBackground(shouldDisableVideoTrack = true)) {
+                currentPlayer.clearVideoSurface()
+            }
+            pendingForegroundSurfaceRecovery = true
         }
         if (shouldTrimDanmakuCachesOnEnterBackground(shouldDisableVideoTrack = true)) {
             com.android.purebilibili.feature.video.danmaku.DanmakuSessionFactory.trimCachesForBackground()
@@ -1787,7 +1795,6 @@ class MiniPlayerManager private constructor(private val context: Context) :
         if (!pageOwnership.isRetained(currentPlayer)) cachedUiState = null
         pendingHeavyBackgroundVideoOptimization = false
         didApplyHeavyBackgroundVideoOptimization = true
-        pendingForegroundSurfaceRecovery = true
         if (
             requestIdlePlaybackRelease &&
             shouldStopIdlePlaybackForBackgroundOptimization(
@@ -3874,6 +3881,14 @@ class MiniPlayerManager private constructor(private val context: Context) :
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
+            if (events.contains(Player.EVENT_PLAYER_ERROR) && player === this@MiniPlayerManager.player &&
+                !remoteAudio.active && !isLiveMode && !pageOwnership.isRetained(player) &&
+                shouldContinueBackgroundAudio()
+            ) {
+                player.playerError?.takeIf(::isLocalPlaybackOutputFailure)?.let { error ->
+                    retryPlaybackAudioOutput(player, error)
+                }
+            }
             if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED,
                     Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_AVAILABLE_COMMANDS_CHANGED,
                     Player.EVENT_POSITION_DISCONTINUITY)) publishSystemMediaState()

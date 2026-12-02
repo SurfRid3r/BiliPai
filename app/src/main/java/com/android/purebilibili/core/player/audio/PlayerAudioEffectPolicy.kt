@@ -1,5 +1,9 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.android.purebilibili.core.player.audio
 
+import android.os.Build
+import androidx.media3.common.TrackSelectionParameters
 import kotlin.math.log10
 
 /**
@@ -95,12 +99,35 @@ internal fun shouldEnableBackgroundAudioOffload(
     preset: PlayerAudioEffectPreset,
     amplification: Float,
     monoAudioEnabled: Boolean = false,
+    manufacturer: String? = Build.MANUFACTURER,
+    sdkInt: Int = Build.VERSION.SDK_INT,
 ): Boolean {
+    // Prefer PCM on the Vivo Android generation affected by background AudioTrack loss.
+    if (sdkInt >= Build.VERSION_CODES.BAKLAVA && manufacturer.equals("vivo", ignoreCase = true)) {
+        return false
+    }
     if (!speed.isFinite() || !amplification.isFinite()) return false
     return !monoAudioEnabled &&
         speed in 0.99f..1.01f &&
         preset == PlayerAudioEffectPreset.OFF &&
         amplification <= 1.01f
+}
+
+internal fun TrackSelectionParameters.Builder.setBackgroundAudioOffload(
+    enabled: Boolean,
+): TrackSelectionParameters.Builder {
+    val mode = if (enabled) {
+        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+    } else {
+        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+    }
+    return setAudioOffloadPreferences(
+        TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(mode)
+            .setIsGaplessSupportRequired(false)
+            .setIsSpeedChangeSupportRequired(false)
+            .build()
+    )
 }
 
 /** 将线性放大倍率（1.0..3.0）换算为 DynamicsProcessing 输入增益 dB。 */

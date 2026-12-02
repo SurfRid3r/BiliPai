@@ -2,6 +2,7 @@ package com.android.purebilibili.feature.video.state
 
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.StuckPlayerException
+import com.android.purebilibili.core.player.audio.isLocalPlaybackOutputFailure
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

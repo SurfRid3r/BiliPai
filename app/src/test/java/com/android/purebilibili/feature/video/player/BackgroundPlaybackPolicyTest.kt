@@ -745,6 +745,16 @@ class BackgroundPlaybackPolicyTest {
     }
 
     @Test
+    fun backgroundOptimizationLeavesAnAlreadyDisabledVideoTrackUntouched() {
+        val audioOnly = resolveTrackSelectionParametersWithoutVideo(
+            currentTrackSelectionParameters = TrackSelectionParameters.Builder().build(),
+            enableAudioOffload = true,
+        )
+
+        assertTrue(resolveTrackSelectionParametersForBackground(audioOnly, true) === audioOnly)
+    }
+
+    @Test
     fun backgroundTrackSelectionStaysUntouchedWhenVideoCanRemainEnabled() {
         val current = TrackSelectionParameters.Builder().build()
 
