@@ -5,6 +5,19 @@ adb="$ANDROID_HOME/platform-tools/adb"
 aapt="$ANDROID_HOME/build-tools/37.0.0/aapt"
 signer="$ANDROID_HOME/build-tools/37.0.0/apksigner"
 package_name=com.android.purebilibili.debug
+# Resolve the same pinned AAR via Gitee's contents API; the raw-CDN redirect can time out.
+aar_dir="$RUNNER_TEMP/sharedview-kit"
+mkdir -p "$aar_dir"
+curl -fsSL --retry 3 --max-time 30 'https://gitee.com/api/v5/repos/itgsa_sharedviewkit/SharedViewDemo/contents/app/libs/sharedview-kit-1.0.0.6.aar?ref=8a353abbd49ca922ae70253236efab81c68f1c3c' |
+  python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["content"]))'   > "$aar_dir/sharedview-kit-1.0.0.6.aar"
+(cd "$aar_dir" && printf '%s\n' '3aa639d89ea1d4a5f299f02ca5ea7e1491c36e358677e3988a81563a94a47b24  sharedview-kit-1.0.0.6.aar' | sha256sum -c -)
+export BILIPAI_DIAGNOSTICS_AAR_DIR="$aar_dir"
+cat > "$RUNNER_TEMP/bilipai-sharedview.init.gradle" <<'GRADLE'
+gradle.settingsEvaluated { settings ->
+    settings.dependencyResolutionManagement.repositories.named("SharedViewKit").get().url =
+        new File(System.getenv("BILIPAI_DIAGNOSTICS_AAR_DIR")).toURI()
+}
+GRADLE
 a() { "$adb" -s emulator-5554 "$@"; }
 
 export ANDROID_USER_HOME="$RUNNER_TEMP/bilipai-android"
@@ -64,7 +77,7 @@ for variant in baseline candidate; do
     git apply "$out/background-audio.diff"
   fi
   echo "$REVISION $variant" | tee "$out/source.txt"
-  ./gradlew --no-daemon --max-workers=4 :app:assembleDebug :app:assembleDebugAndroidTest
+  ./gradlew --init-script "$RUNNER_TEMP/bilipai-sharedview.init.gradle" --no-daemon --max-workers=4 :app:assembleDebug :app:assembleDebugAndroidTest
   dbg="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
   tst="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)"
   test -s "$dbg" && test -s "$tst"
