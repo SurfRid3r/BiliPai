@@ -118,7 +118,22 @@ jobs:
             a shell getprop ro.product.cpu.abilist
           } | tee e2e-evidence/device.txt
           grep -q arm64-v8a e2e-evidence/device.txt
-          ./gradlew --no-daemon --max-workers=4 :app:assembleDebug :app:assembleDebugAndroidTest
+          gradle_args=(--no-daemon --max-workers=4)
+          if [[ "$VARIANT" == v0.10.1 ]]; then
+            # The upstream snapshot itself is pinned, but anonymous GitHub Packages returns 401.
+            # Use the upstream checkout's existing composite-build option, at the snapshot's exact source SHA.
+            miuix_sha=d82b40fa5ae4f1f14ec1cd7919d016b1796f370c
+            miuix_src="$RUNNER_TEMP/miuix-exact-source"
+            grep -Fq '0.9.5-d82b40fa-SNAPSHOT' gradle/libs.versions.toml
+            grep -Fq 'bili.miuix.source' settings.gradle.kts
+            git init -q "$miuix_src"
+            git -C "$miuix_src" fetch --depth=1 https://github.com/compose-miuix-ui/miuix.git "$miuix_sha"
+            git -C "$miuix_src" checkout --detach FETCH_HEAD
+            test "$(git -C "$miuix_src" rev-parse HEAD)" = "$miuix_sha"
+            printf 'Original Miuix snapshot source (composite build): %s\n' "$miuix_sha" | tee -a e2e-evidence/source.txt
+            gradle_args+=("-Pbili.miuix.source=$miuix_src")
+          fi
+          ./gradlew "${gradle_args[@]}" :app:assembleDebug :app:assembleDebugAndroidTest
           debug_apk="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
           test_apk="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)"
           test -s "$debug_apk" && test -s "$test_apk"
