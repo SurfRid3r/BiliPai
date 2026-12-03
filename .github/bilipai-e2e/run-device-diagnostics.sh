@@ -9,7 +9,8 @@ package_name=com.android.purebilibili.debug
 aar_dir="$RUNNER_TEMP/sharedview-kit"
 mkdir -p "$aar_dir"
 curl -fsSL --retry 3 --max-time 30 'https://gitee.com/api/v5/repos/itgsa_sharedviewkit/SharedViewDemo/contents/app/libs/sharedview-kit-1.0.0.6.aar?ref=8a353abbd49ca922ae70253236efab81c68f1c3c' |
-  python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["content"]))'   > "$aar_dir/sharedview-kit-1.0.0.6.aar"
+  python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["content"]))' \
+  > "$aar_dir/sharedview-kit-1.0.0.6.aar"
 (cd "$aar_dir" && printf '%s\n' '3aa639d89ea1d4a5f299f02ca5ea7e1491c36e358677e3988a81563a94a47b24  sharedview-kit-1.0.0.6.aar' | sha256sum -c -)
 export BILIPAI_DIAGNOSTICS_AAR_DIR="$aar_dir"
 cat > "$RUNNER_TEMP/bilipai-sharedview.init.gradle" <<'GRADLE'
@@ -87,7 +88,14 @@ for variant in baseline candidate; do
   grep -q "name='$package_name'" "$out/apk.txt"
   grep -q "'arm64-v8a'" "$out/apk.txt"
   "$signer" verify --print-certs "$out/BiliPai-debug.apk" | tee -a "$out/apk.txt"
-  grep '^Signer #1 certificate SHA-256 digest:' "$out/apk.txt" > "$out/certificate.txt"
+  awk '/ certificate SHA-256 digest: / { print $NF }' "$out/apk.txt" | sort -u > "$out/certificate.txt"
+  grep -Eq '^[0-9a-f]{64}$' "$out/certificate.txt"
+  if [[ "$candidate" == true ]]; then
+    diff device-diagnostics/{baseline,candidate}/certificate.txt
+    a install -r "$out/BiliPai-debug.apk" | tee "$out/upgrade-install.txt"
+    grep -qx 'Success' "$out/upgrade-install.txt"
+    a uninstall "$package_name"
+  fi
   a shell getprop ro.build.fingerprint > "$out/emulator-image.txt"
   a install "$out/BiliPai-debug.apk"
   a install "$tst"
@@ -102,7 +110,6 @@ for variant in baseline candidate; do
   a logcat -c
   if ! check_playback "$out" "$test_package" "$candidate"; then status=1; fi
   a uninstall "$test_package"
-  a uninstall "$package_name"
+  if [[ "$candidate" == true ]]; then a uninstall "$package_name"; fi
 done
-diff device-diagnostics/{baseline,candidate}/certificate.txt
 exit "$status"
