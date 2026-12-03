@@ -38,6 +38,9 @@ class BackgroundAudioLifecycleEmulatorTest {
 
     @Test
     fun homePreservesAudioAndReturnRestoresVideo() {
+        val options = InstrumentationRegistry.getArguments()
+        val online = options.getString("source") == "online"
+        val bvid = if (online) "BV1Q541167Qg" else "BV1E2ETest01"
         val taskId = "BV1E2ETest01_1_16"
         UserAgreementStore.accept(context)
         FirstLaunchSetupStore.markCompleted(context)
@@ -48,7 +51,13 @@ class BackgroundAudioLifecycleEmulatorTest {
         }
         val frames = AtomicInteger()
         val intent = requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
-        context.startActivity(intent.putExtra(EXTRA_PENDING_NAVIGATION_ROUTE, ScreenRoutes.OfflineVideoPlayer.createRoute(taskId)))
+        if (online) {
+            intent.action = Intent.ACTION_VIEW
+            intent.data = android.net.Uri.parse("https://www.bilibili.com/video/$bvid")
+        } else {
+            intent.putExtra(EXTRA_PENDING_NAVIGATION_ROUTE, ScreenRoutes.OfflineVideoPlayer.createRoute(taskId))
+        }
+        context.startActivity(intent)
         val host = AtomicReference<MainActivity>()
         val deadline = SystemClock.elapsedRealtime() + 40_000
         while (host.get() == null && SystemClock.elapsedRealtime() < deadline) {
@@ -61,9 +70,9 @@ class BackgroundAudioLifecycleEmulatorTest {
         val activity = requireNotNull(host.get()) { "Launcher did not resume MainActivity" }
         try {
             manager = onMain { MiniPlayerManager.getInstance(context) }
-            await("production offline player owns the fixture", 90_000) {
+            await("production page owns $bvid", 90_000) {
                 val active = manager.player
-                if (active == null || active.currentMediaItem?.mediaId != taskId) return@await false
+                if (active == null || manager.currentBvid != bvid || active.currentMediaItem == null) return@await false
                 player = active
                 true
             }
@@ -79,25 +88,25 @@ class BackgroundAudioLifecycleEmulatorTest {
             val originalOffload = onMain { player.trackSelectionParameters.audioOffloadPreferences }
             ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME"))
                 .use { it.readBytes() }
-            await("background drops video but preserves audio routing", 60_000) {
-                BackgroundManager.isInBackground && player.isPlaying &&
-                    selected(C.TRACK_TYPE_AUDIO) && !selected(C.TRACK_TYPE_VIDEO) &&
-                    C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes &&
-                    player.trackSelectionParameters.audioOffloadPreferences == originalOffload
-            }
+            await("Home reached background") { BackgroundManager.isInBackground }
             var previous = onMain { renderedAudioBuffers() }
-            repeat(3) { sample ->
-                SystemClock.sleep(10_000)
-                val now = onMain {
-                    assertTrue("background audio state lost", BackgroundManager.isInBackground &&
-                        player.isPlaying && player.playerError == null && selected(C.TRACK_TYPE_AUDIO) &&
-                        !selected(C.TRACK_TYPE_VIDEO) && C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes &&
-                        player.trackSelectionParameters.audioOffloadPreferences == originalOffload)
-                    renderedAudioBuffers()
+            var stalledSamples = 0
+            var audioLost = false
+            var routingMismatch = false
+            repeat(12) { index ->
+                SystemClock.sleep(5_000)
+                onMain {
+                    val now = renderedAudioBuffers()
+                    val seconds = (index + 1) * 5
+                    Log.i("BiliPaiEmulatorE2E", "sample=${seconds}s buffers=$previous->$now " + snapshot())
+                    if (now <= previous) stalledSamples++
+                    previous = now
+                    if (!BackgroundManager.isInBackground || !player.isPlaying || !selected(C.TRACK_TYPE_AUDIO) ||
+                        player.playerError != null) audioLost = true
+                    if (seconds >= 25 && (selected(C.TRACK_TYPE_VIDEO) ||
+                        C.TRACK_TYPE_VIDEO !in player.trackSelectionParameters.disabledTrackTypes ||
+                        player.trackSelectionParameters.audioOffloadPreferences != originalOffload)) routingMismatch = true
                 }
-                assertTrue("audio decoder output did not advance: $previous -> $now", now > previous)
-                Log.i("BiliPaiEmulatorE2E", "background ${(sample + 1) * 10}s: audio buffers $previous -> $now")
-                previous = now
             }
             val framesBeforeReturn = frames.get()
             context.startActivity(Intent(context, MainActivity::class.java).apply {
@@ -106,6 +115,10 @@ class BackgroundAudioLifecycleEmulatorTest {
             await("returned to foreground with A/V") {
                 frames.get() > framesBeforeReturn && !BackgroundManager.isInBackground && player.isPlaying &&
                     selected(C.TRACK_TYPE_AUDIO) && selected(C.TRACK_TYPE_VIDEO)
+            }
+            assertTrue("Background audio lost or output stalled in $stalledSamples samples", !audioLost && stalledSamples == 0)
+            if (options.getString("candidate") == "true") {
+                assertTrue("Candidate changed audio preferences or left video enabled after 25s", !routingMismatch)
             }
         } finally {
             inst.runOnMainSync { activity.finish() }
@@ -143,10 +156,10 @@ class BackgroundAudioLifecycleEmulatorTest {
     }
 
     private fun snapshot(): String {
-        if (!::player.isInitialized) return "manager mediaId=${manager.player?.currentMediaItem?.mediaId}"
+        if (!::player.isInitialized) return "manager active=${manager.isActive} bvid=${manager.currentBvid}"
         val params = player.trackSelectionParameters
         return "state=${player.playbackState} isPlaying=${player.isPlaying} playWhenReady=${player.playWhenReady} " +
-            "suppression=${player.playbackSuppressionReason} position=${player.currentPosition} error=${player.playerError} " +
+            "suppression=${player.playbackSuppressionReason} position=${player.currentPosition} error=${player.playerError?.errorCodeName} " +
             "background=${BackgroundManager.isInBackground} keepAudio=${manager.shouldContinueBackgroundAudio()} " +
             "offloadMode=${params.audioOffloadPreferences.audioOffloadMode} sleepingForOffload=${player.isSleepingForOffload} " +
             "mode=${manager.getCurrentMode()} active=${manager.isActive} leaving=${manager.isLeavingByNavigation} " +

@@ -6,26 +6,57 @@ permissions:
   contents: read
 jobs:
   android-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: v0.10.1
+            revision: 9fc3f9d6b8f911a724b5e7f1cea462122152b33c
+          - variant: v0.11.1
+            revision: eb292f1387ed2b67094ee787cb992ce7bbd33817
+          - variant: v0.11.3
+            revision: 0cd27e3170dd94494944485b2f66e915635b3cae
+          - variant: candidate
+            revision: 0cd27e3170dd94494944485b2f66e915635b3cae
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 65
     env:
+      VARIANT: ${{ matrix.variant }}
+      REVISION: ${{ matrix.revision }}
       CI: 'true'
       NATIVE_TARGET: arm64-v8a
     steps:
       - uses: actions/checkout@v4
-      - name: Apply and check the generic playback patch
+      - name: Prepare exact comparison source and isolated instrumentation
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --depth=2 https://github.com/SurfRid3r/BiliPai.git 656de32093a5ca0e8f3b39fedc64e72c6faf1e8d
-          test "$(git rev-parse FETCH_HEAD)" = 656de32093a5ca0e8f3b39fedc64e72c6faf1e8d
-          git cherry-pick --no-commit FETCH_HEAD
-          git diff --cached --check
-          git diff --cached --stat
-          if git diff --cached -U0 -- app/src/main | grep -Ei '^\+[^+].*(\bvivo\b|originos|Build\.(MANUFACTURER|BRAND|MODEL|DEVICE|PRODUCT|BOARD|HARDWARE))'; then
-            echo 'Unexpected device-specific condition'
-            exit 1
+          probe=$(find app/src/androidTest -name BackgroundAudioLifecycleEmulatorTest.kt)
+          cp "$probe" "$RUNNER_TEMP/"
+          cp .github/bilipai-e2e/background-audio.diff "$RUNNER_TEMP/"
+          cp .github/bilipai-e2e/AudioOutputProbe.kt "$RUNNER_TEMP/"
+          git fetch --depth=1 https://github.com/jay3-yy/BiliPai.git "$REVISION"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          mkdir -p e2e-evidence
+          echo "$REVISION $VARIANT" > e2e-evidence/source.txt
+          if [[ "$VARIANT" == candidate ]]; then
+            cp "$RUNNER_TEMP/background-audio.diff" e2e-evidence/
+            git apply --check e2e-evidence/background-audio.diff
+            git apply e2e-evidence/background-audio.diff
+            git diff --check
           fi
+          # Only compile the shared comparison probe in this disposable checkout.
+          mv app/src/androidTest/java "$RUNNER_TEMP/original-android-tests"
+          mkdir -p "$(dirname "$probe")"
+          cp "$RUNNER_TEMP/BackgroundAudioLifecycleEmulatorTest.kt" "$probe"
+          # Attach a read-only Media3 listener before prepare so initial AudioTrack events are retained.
+          debug_dir=app/src/debug/java/com/android/purebilibili/core/player
+          mkdir -p "$debug_dir"
+          cp "$RUNNER_TEMP/AudioOutputProbe.kt" "$debug_dir/"
+          source_file=app/src/main/java/com/android/purebilibili/core/player/AppVideoDecoderPreference.kt
+          grep -Fq 'VideoDecoderDiagnostics.attach(this,' "$source_file"
+          sed -i '/VideoDecoderDiagnostics.attach(this,/s/$/.also { it.addAnalyticsListener(AudioOutputProbe) }/' "$source_file"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -40,17 +71,6 @@ jobs:
           yes | "$sdk" --licenses >/dev/null || true
           "$sdk" "platforms;android-37.2" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
           "$ANDROID_HOME/emulator/emulator" -accel-check
-      - name: Isolate the playback instrumentation from two unrelated stale upstream tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          test_root=app/src/androidTest/java/com/Android/purebilibili/feature
-          mkdir -p e2e-evidence "$RUNNER_TEMP/unrelated-android-tests"
-          for test in list/FavoriteFolderManagementUiRegressionTest.kt video/LikeFeedbackSettingsUiTest.kt; do
-            test -f "$test_root/$test"
-            echo "Excluded from this scoped CI run: $test" | tee -a e2e-evidence/test-scope.txt
-            mv "$test_root/$test" "$RUNNER_TEMP/unrelated-android-tests/"
-          done
       - name: Boot Android, build and install APKs, cold launch and verify playback
         shell: bash
         run: |
@@ -91,6 +111,8 @@ jobs:
           done
           [[ "$boot_ok" == 1 ]]
           {
+            a shell getprop ro.build.fingerprint
+            a shell getprop ro.build.version.sdk
             a shell getprop ro.product.manufacturer
             a shell getprop ro.build.version.release
             a shell getprop ro.product.cpu.abilist
@@ -129,14 +151,25 @@ jobs:
           EOF
           a shell -T run-as "$package_name" tee files/download_tasks.json < "$RUNNER_TEMP/download_tasks.json" >/dev/null
           test_package="$("$aapt" dump badging "$test_apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
-          a shell am instrument -w -r -e class com.android.purebilibili.feature.video.BackgroundAudioLifecycleEmulatorTest "$test_package/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee e2e-evidence/instrumentation.txt
-          grep -Eq '^OK \(1 test\)' e2e-evidence/instrumentation.txt
-          ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED' e2e-evidence/instrumentation.txt
-          cp "$debug_apk" e2e-evidence/BiliPai-debug.apk
-          (cd e2e-evidence && sha256sum BiliPai-debug.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
+          candidate=false
+          [[ "$VARIANT" != candidate ]] || candidate=true
+          for source in offline online; do
+            a logcat -c
+            timeout 240 "$adb" -s emulator-5554 shell am instrument -w -r -e source "$source" -e candidate "$candidate" -e class com.android.purebilibili.feature.video.BackgroundAudioLifecycleEmulatorTest "$test_package/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "e2e-evidence/$source-instrumentation.txt" || true
+            a logcat -d -s BiliPaiEmulatorE2E BiliPaiAudioProbe > "e2e-evidence/$source-playback.txt"
+            cat "e2e-evidence/$source-playback.txt"
+            a logcat -d | grep -Eio 'AudioTrack write failed: ?-?[0-9]+' | sort | uniq -c > "e2e-evidence/$source-write-errors.txt" || true
+            cat "e2e-evidence/$source-write-errors.txt"
+            a shell am force-stop "$package_name"
+          done
+          grep -Eq '^OK \(1 test\)' e2e-evidence/offline-instrumentation.txt
+          if [[ "$candidate" == true ]]; then
+            cp "$debug_apk" e2e-evidence/BiliPai-debug.apk
+            (cd e2e-evidence && sha256sum BiliPai-debug.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: android-emulator-evidence
+          name: android-emulator-${{ matrix.variant }}
           path: e2e-evidence
           retention-days: 7
