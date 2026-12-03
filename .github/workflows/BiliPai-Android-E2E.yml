@@ -1,0 +1,96 @@
+name: BiliPai Android emulator E2E
+on:
+  push:
+    branches: [codex/bilipai-android-e2e-20261203]
+permissions:
+  contents: read
+jobs:
+  android-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CI: 'true'
+      NATIVE_TARGET: arm64-v8a
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply and check the generic playback patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=2 https://github.com/SurfRid3r/BiliPai.git 656de32093a5ca0e8f3b39fedc64e72c6faf1e8d
+          test "$(git rev-parse FETCH_HEAD)" = 656de32093a5ca0e8f3b39fedc64e72c6faf1e8d
+          git cherry-pick --no-commit FETCH_HEAD
+          git diff --cached --check
+          git diff --cached --stat
+          if git diff --cached -U0 -- app/src/main | grep -Ei '^\+[^+].*(\bvivo\b|originos|Build\.(MANUFACTURER|BRAND|MODEL|DEVICE|PRODUCT|BOARD|HARDWARE))'; then
+            echo 'Unexpected device-specific condition'
+            exit 1
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --licenses >/dev/null || true
+          "$sdk" "platforms;android-37.2" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Build debug and instrumented APKs without changing app build configuration
+        run: ./gradlew --no-daemon --max-workers=4 :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Start Android, install APKs, cold launch and exercise background playback
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p e2e-evidence
+          adb="$ANDROID_HOME/platform-tools/adb"
+          aapt="$ANDROID_HOME/build-tools/37.0.0/aapt"
+          signer="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          package_name=com.android.purebilibili.debug
+          a() { "$adb" -s emulator-5554 "$@"; }
+          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name bilipai-api36 --package "system-images;android-36;google_apis;x86_64"
+          "$ANDROID_HOME/emulator/emulator" -avd bilipai-api36 -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader >e2e-evidence/emulator.log 2>&1 &
+          trap 'a logcat -d -s BiliPaiEmulatorE2E AndroidRuntime >e2e-evidence/android-log.txt || true; a emu kill || true' EXIT
+          timeout 300 "$adb" -s emulator-5554 wait-for-device
+          timeout 300 bash -c 'until [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          {
+            a shell getprop ro.product.manufacturer
+            a shell getprop ro.build.version.release
+            a shell getprop ro.product.cpu.abilist
+          } | tee e2e-evidence/device.txt
+          grep -q arm64-v8a e2e-evidence/device.txt
+          debug_apk="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          test_apk="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          test -s "$debug_apk" && test -s "$test_apk"
+          {
+            sha256sum "$debug_apk" "$test_apk"
+            "$aapt" dump badging "$debug_apk" | grep -E '^(package:|native-code:)'
+            "$signer" verify --print-certs "$debug_apk"
+          } | tee e2e-evidence/apk.txt
+          a install "$debug_apk"
+          a install "$test_apk"
+          a shell input keyevent KEYCODE_WAKEUP
+          a shell wm dismiss-keyguard
+          entry="$(a shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$package_name" | tail -1 | tr -d '\r')"
+          [[ "$entry" == "$package_name/"* ]]
+          a shell am force-stop "$package_name"
+          a shell am start -W -n "$entry" | tee e2e-evidence/cold-launch.txt
+          grep -q '^Status: ok' e2e-evidence/cold-launch.txt
+          sleep 10
+          a shell pidof "$package_name"
+          a shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F "$package_name"
+          a shell am force-stop "$package_name"
+          test_package="$("$aapt" dump badging "$test_apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          a shell am instrument -w -r -e class com.android.purebilibili.feature.video.BackgroundAudioLifecycleEmulatorTest "$test_package/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee e2e-evidence/instrumentation.txt
+          grep -Eq '^OK \(1 test\)' e2e-evidence/instrumentation.txt
+          ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED' e2e-evidence/instrumentation.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-emulator-evidence
+          path: e2e-evidence
+          retention-days: 7

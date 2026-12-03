@@ -2,6 +2,7 @@ name: Build
 
 on:
   push:
+    branches-ignore: [codex/bilipai-android-e2e-20261203]
   workflow_dispatch:
     inputs:
       build_type:
