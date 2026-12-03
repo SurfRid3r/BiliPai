@@ -14,8 +14,8 @@ curl -fsSL --retry 3 --max-time 30 'https://gitee.com/api/v5/repos/itgsa_sharedv
 export BILIPAI_DIAGNOSTICS_AAR_DIR="$aar_dir"
 cat > "$RUNNER_TEMP/bilipai-sharedview.init.gradle" <<'GRADLE'
 gradle.settingsEvaluated { settings ->
-    settings.dependencyResolutionManagement.repositories.named("SharedViewKit").get().url =
-        new File(System.getenv("BILIPAI_DIAGNOSTICS_AAR_DIR")).toURI()
+    def repository = settings.dependencyResolutionManagement.repositories.findByName("SharedViewKit")
+    repository?.setUrl(new File(System.getenv("BILIPAI_DIAGNOSTICS_AAR_DIR")).toURI())
 }
 GRADLE
 a() { "$adb" -s emulator-5554 "$@"; }
