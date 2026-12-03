@@ -4,58 +4,11 @@ on:
     branches: [codex/bilipai-android-e2e-20261203]
 permissions:
   contents: read
-  packages: read
 jobs:
-  android-e2e:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: v0.10.1
-            revision: 9fc3f9d6b8f911a724b5e7f1cea462122152b33c
+  official-apk-v0101:
     runs-on: ubuntu-latest
-    timeout-minutes: 65
-    env:
-      VARIANT: ${{ matrix.variant }}
-      REVISION: ${{ matrix.revision }}
-      CI: 'true'
-      NATIVE_TARGET: arm64-v8a
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
-      - name: Prepare exact comparison source and isolated instrumentation
-        shell: bash
-        run: |
-          set -euo pipefail
-          probe=$(find app/src/androidTest -name BackgroundAudioLifecycleEmulatorTest.kt)
-          cp "$probe" "$RUNNER_TEMP/"
-          cp .github/bilipai-e2e/background-audio.diff "$RUNNER_TEMP/"
-          cp .github/bilipai-e2e/AudioOutputProbe.kt "$RUNNER_TEMP/"
-          git fetch --depth=1 https://github.com/jay3-yy/BiliPai.git "$REVISION"
-          git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          mkdir -p e2e-evidence
-          echo "$REVISION $VARIANT" > e2e-evidence/source.txt
-          if [[ "$VARIANT" == candidate ]]; then
-            cp "$RUNNER_TEMP/background-audio.diff" e2e-evidence/
-            git apply --check e2e-evidence/background-audio.diff
-            git apply e2e-evidence/background-audio.diff
-            git diff --check
-          fi
-          # Only compile the shared comparison probe in this disposable checkout.
-          mv app/src/androidTest/java "$RUNNER_TEMP/original-android-tests"
-          mkdir -p "$(dirname "$probe")"
-          cp "$RUNNER_TEMP/BackgroundAudioLifecycleEmulatorTest.kt" "$probe"
-          # Attach a read-only Media3 listener before prepare so initial AudioTrack events are retained.
-          debug_dir=app/src/debug/java/com/android/purebilibili/core/player
-          mkdir -p "$debug_dir"
-          cp "$RUNNER_TEMP/AudioOutputProbe.kt" "$debug_dir/"
-          source_file=app/src/main/java/com/android/purebilibili/core/player/AppVideoDecoderPreference.kt
-          grep -Fq 'VideoDecoderDiagnostics.attach(this,' "$source_file"
-          sed -i '/VideoDecoderDiagnostics.attach(this,/s/$/.also { it.addAnalyticsListener(AudioOutputProbe) }/' "$source_file"
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
       - name: Prepare Android SDK
         shell: bash
         run: |
@@ -64,12 +17,10 @@ jobs:
           sudo chmod g+rw /dev/kvm
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdk" --licenses >/dev/null || true
-          "$sdk" "platforms;android-37.2" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
+          "$sdk" "build-tools;37.0.0" "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
           "$ANDROID_HOME/emulator/emulator" -accel-check
-      - name: Boot Android, build and install APKs, cold launch and verify playback
+      - name: Verify official v0.10.1 APK on Android 16 without source changes
         shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p e2e-evidence
@@ -77,7 +28,6 @@ jobs:
           adb="$ANDROID_HOME/platform-tools/adb"
           aapt="$ANDROID_HOME/build-tools/37.0.0/aapt"
           signer="$ANDROID_HOME/build-tools/37.0.0/apksigner"
-          package_name=com.android.purebilibili.debug
           a() { "$adb" -s emulator-5554 "$@"; }
           export ANDROID_USER_HOME="$RUNNER_TEMP/bilipai-android"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -91,7 +41,7 @@ jobs:
           emu_pid=$!
           cleanup() {
             exit_code=$?
-            timeout 10 "$adb" -s emulator-5554 logcat -d -s BiliPaiEmulatorE2E AndroidRuntime >e2e-evidence/android-log.txt 2>&1 || true
+            timeout 10 "$adb" -s emulator-5554 logcat -d -s AndroidRuntime >e2e-evidence/android-log.txt 2>&1 || true
             cat e2e-evidence/android-log.txt
             if (( exit_code != 0 )); then tail -120 e2e-evidence/emulator.log; fi
             timeout 5 "$adb" -s emulator-5554 emu kill || kill "$emu_pid" 2>/dev/null || true
@@ -115,73 +65,41 @@ jobs:
             a shell getprop ro.product.cpu.abilist
           } | tee e2e-evidence/device.txt
           grep -q arm64-v8a e2e-evidence/device.txt
-          gradle_args=(--no-daemon --max-workers=4 :app:assembleDebug :app:assembleDebugAndroidTest)
-          if ./gradlew "${gradle_args[@]}"; then
-            echo 'Build path: upstream Gradle with authenticated GitHub Packages' | tee -a e2e-evidence/source.txt
-          else
-            # If the fork token lacks package access, build the exact snapshot source with
-            # its own wrapper. Keep both repositories' checked-in build files unchanged.
-            miuix_sha=d82b40fa5ae4f1f14ec1cd7919d016b1796f370c
-            miuix_src="$RUNNER_TEMP/miuix-exact-source"
-            grep -Fq '0.9.5-d82b40fa-SNAPSHOT' gradle/libs.versions.toml
-            git init -q "$miuix_src"
-            git -C "$miuix_src" fetch --depth=1 https://github.com/compose-miuix-ui/miuix.git "$miuix_sha"
-            git -C "$miuix_src" checkout --detach FETCH_HEAD
-            test "$(git -C "$miuix_src" rev-parse HEAD)" = "$miuix_sha"
-            printf 'Build path: exact Miuix snapshot %s via its wrapper\n' "$miuix_sha" | tee -a e2e-evidence/source.txt
-            bash "$miuix_src/gradlew" -p "$PWD" "-Pbili.miuix.source=$miuix_src" "${gradle_args[@]}"
-          fi
-          debug_apk="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
-          test_apk="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)"
-          test -s "$debug_apk" && test -s "$test_apk"
-          {
-            sha256sum "$debug_apk" "$test_apk"
-            "$aapt" dump badging "$debug_apk" | grep -E '^(package:|native-code:)'
-            "$signer" verify --print-certs "$debug_apk"
-          } | tee e2e-evidence/apk.txt
-          a install "$debug_apk"
-          a install "$test_apk"
+          apk="$RUNNER_TEMP/BiliPai-0.10.1.apk"
+          curl --fail --location --silent --show-error --retry 3 --max-time 180 https://github.com/jay3-yy/BiliPai/releases/download/v0.10.1/BiliPai-0.10.1.apk -o "$apk"
+          printf 'fa385860ab5021d2dcb199728cfba8fc8cce98c970d77a4919513cec28494e60  %s\n' "$apk" | sha256sum -c -
+          "$signer" verify --print-certs "$apk" | tee e2e-evidence/signature.txt
+          "$aapt" dump badging "$apk" >e2e-evidence/apk.txt
+          grep -E '^(package:|native-code:)' e2e-evidence/apk.txt
+          package_name="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" e2e-evidence/apk.txt)"
+          test -n "$package_name"
+          a install "$apk"
           a shell input keyevent KEYCODE_WAKEUP
           a shell wm dismiss-keyguard
           entry="$(a shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$package_name" | tail -1 | tr -d '\r')"
           [[ "$entry" == "$package_name/"* ]]
-          a shell am force-stop "$package_name"
           a shell am start -W -n "$entry" | tee e2e-evidence/cold-launch.txt
           grep -q '^Status: ok' e2e-evidence/cold-launch.txt
           sleep 10
-          a shell pidof "$package_name"
-          a shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F "$package_name"
-          a shell am force-stop "$package_name"
-          # Seed a completed download in the disposable emulator before the next process reads it.
-          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y ffmpeg; fi
-          assets=app/src/debug/assets
-          ffmpeg -hide_banner -loglevel error -stream_loop 3 -i "$assets/player_speed_video.mp4" -stream_loop 3 -i "$assets/player_speed_hires.flac" -map 0:v:0 -map 1:a:0 -t 120 -c:v copy -c:a aac "$RUNNER_TEMP/local-av.mp4"
-          a shell run-as "$package_name" mkdir -p files
-          a shell -T run-as "$package_name" tee files/local-av.mp4 < "$RUNNER_TEMP/local-av.mp4" >/dev/null
-          cat > "$RUNNER_TEMP/download_tasks.json" <<EOF
-          [{"bvid":"BV1E2ETest01","cid":1,"title":"Local A/V fixture","cover":"","ownerName":"","ownerFace":"","duration":120,"quality":16,"qualityDesc":"local","videoUrl":"","audioUrl":"","status":"COMPLETED","progress":1.0,"filePath":"/data/user/0/$package_name/files/local-av.mp4"}]
-          EOF
-          a shell -T run-as "$package_name" tee files/download_tasks.json < "$RUNNER_TEMP/download_tasks.json" >/dev/null
-          test_package="$("$aapt" dump badging "$test_apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
-          candidate=false
-          [[ "$VARIANT" != candidate ]] || candidate=true
-          for source in offline online; do
-            a logcat -c
-            timeout 240 "$adb" -s emulator-5554 shell am instrument -w -r -e source "$source" -e candidate "$candidate" -e class com.android.purebilibili.feature.video.BackgroundAudioLifecycleEmulatorTest "$test_package/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "e2e-evidence/$source-instrumentation.txt" || true
-            a logcat -d -s BiliPaiEmulatorE2E BiliPaiAudioProbe > "e2e-evidence/$source-playback.txt"
-            cat "e2e-evidence/$source-playback.txt"
-            a logcat -d | grep -Eio 'AudioTrack write failed: ?-?[0-9]+' | sort | uniq -c > "e2e-evidence/$source-write-errors.txt" || true
-            cat "e2e-evidence/$source-write-errors.txt"
-            a shell am force-stop "$package_name"
-          done
-          grep -Eq '^OK \(1 test\)' e2e-evidence/offline-instrumentation.txt
-          if [[ "$candidate" == true ]]; then
-            cp "$debug_apk" e2e-evidence/BiliPai-debug.apk
-            (cd e2e-evidence && sha256sum BiliPai-debug.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
-          fi
+          a shell pidof "$package_name" | tee e2e-evidence/launch-pid.txt
+          a shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F "$package_name" | tee e2e-evidence/foreground.txt
+          a shell am start -W -a android.intent.action.VIEW -d 'https://www.bilibili.com/video/BV1Q541167Qg' -p "$package_name" | tee e2e-evidence/public-video-intent.txt || true
+          sleep 12
+          a shell uiautomator dump /sdcard/bilipai-before-home.xml >/dev/null || true
+          a pull /sdcard/bilipai-before-home.xml e2e-evidence/ || true
+          a exec-out screencap -p >e2e-evidence/before-home.png
+          a shell dumpsys media_session >e2e-evidence/media-before-home.txt
+          a shell dumpsys audio >e2e-evidence/audio-before-home.txt
+          a shell input keyevent KEYCODE_HOME
+          sleep 30
+          a shell dumpsys media_session >e2e-evidence/media-background.txt
+          a shell dumpsys audio >e2e-evidence/audio-background.txt
+          a logcat -d | grep -Eio 'AudioTrack write failed: ?-?[0-9]+' | sort | uniq -c >e2e-evidence/write-errors.txt || true
+          cat e2e-evidence/write-errors.txt
+          echo 'Official APK cold-start smoke complete. Playback status must be checked from evidence; no inference from job success.'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: android-emulator-${{ matrix.variant }}
+          name: android-emulator-v0.10.1-official-apk
           path: e2e-evidence
           retention-days: 7
