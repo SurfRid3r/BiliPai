@@ -83,7 +83,7 @@ for variant in baseline candidate; do
   tst="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)"
   test -s "$dbg" && test -s "$tst"
   cp "$dbg" "$out/BiliPai-debug.apk"
-  (cd "$out" && sha256sum BiliPai-debug.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
+  (cd "$out" && sha256sum BiliPai-debug.apk | tee SHA256SUMS && sha256sum -c SHA256SUMS)
   "$aapt" dump badging "$out/BiliPai-debug.apk" | grep -E '^(package:|native-code:)' | tee "$out/apk.txt"
   grep -q "name='$package_name'" "$out/apk.txt"
   grep -q "'arm64-v8a'" "$out/apk.txt"

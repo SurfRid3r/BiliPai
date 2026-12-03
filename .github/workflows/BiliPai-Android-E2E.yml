@@ -47,14 +47,14 @@ jobs:
         shell: bash
         run: bash "$RUNNER_TEMP/diagnostics/run-device-diagnostics.sh"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ !cancelled() && hashFiles('device-diagnostics/baseline/BiliPai-debug.apk') != '' }}
         with:
-          name: android-device-diagnostics-baseline
+          name: android-device-diagnostics-baseline-${{ github.run_attempt }}
           path: device-diagnostics/baseline
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ !cancelled() && hashFiles('device-diagnostics/candidate/BiliPai-debug.apk') != '' }}
         with:
-          name: android-device-diagnostics-candidate
+          name: android-device-diagnostics-candidate-${{ github.run_attempt }}
           path: device-diagnostics/candidate
           retention-days: 7
