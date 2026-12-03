@@ -17,7 +17,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.test.core.app.ActivityScenario
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.android.purebilibili.core.lifecycle.BackgroundManager
@@ -41,9 +42,19 @@ class BackgroundAudioLifecycleEmulatorTest {
         val audioStarted = AtomicBoolean()
         val frames = AtomicInteger()
         val intent = requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
-        val scenario = ActivityScenario.launch<MainActivity>(intent)
+        context.startActivity(intent)
+        val host = AtomicReference<MainActivity>()
+        val deadline = SystemClock.elapsedRealtime() + 40_000
+        while (host.get() == null && SystemClock.elapsedRealtime() < deadline) {
+            inst.runOnMainSync {
+                host.set(ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().singleOrNull())
+            }
+            SystemClock.sleep(100)
+        }
+        val activity = requireNotNull(host.get()) { "Launcher did not resume MainActivity" }
         try {
-            scenario.onActivity { activity ->
+            inst.runOnMainSync {
                 player = ExoPlayer.Builder(activity).build()
                 val view = PlayerView(activity).also { it.player = player }
                 activity.addContentView(view, ViewGroup.LayoutParams(640, 360))
@@ -93,7 +104,7 @@ class BackgroundAudioLifecycleEmulatorTest {
                 previous = now
             }
             val framesBeforeReturn = frames.get()
-            context.startActivity(Intent(intent).apply {
+            context.startActivity(Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             })
             await("returned to foreground with A/V") {
@@ -105,7 +116,7 @@ class BackgroundAudioLifecycleEmulatorTest {
                 if (::manager.isInitialized && ::player.isInitialized) manager.endPageOwnedPlayback(player)
                 if (::player.isInitialized) player.release()
             }
-            scenario.close()
+            inst.runOnMainSync { activity.finish() }
         }
     }
 
