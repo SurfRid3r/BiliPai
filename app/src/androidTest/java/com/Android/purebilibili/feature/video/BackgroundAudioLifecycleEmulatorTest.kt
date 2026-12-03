@@ -22,6 +22,7 @@ import androidx.test.runner.lifecycle.Stage
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.android.purebilibili.core.lifecycle.BackgroundManager
+import com.android.purebilibili.feature.video.player.PlayerBackgroundPlaybackSessions
 import com.android.purebilibili.feature.video.player.MiniPlayerManager
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertTrue
@@ -40,7 +41,11 @@ class BackgroundAudioLifecycleEmulatorTest {
         val taskId = "BV1E2ETest01_1_16"
         UserAgreementStore.accept(context)
         FirstLaunchSetupStore.markCompleted(context)
-        runBlocking { SettingsManager.setBackgroundPlaybackEnabled(context, true) }
+        runBlocking {
+            SettingsManager.setMiniPlayerMode(context, SettingsManager.MiniPlayerMode.OFF)
+            SettingsManager.setStopPlaybackOnExit(context, false)
+            SettingsManager.setBackgroundPlaybackEnabled(context, true)
+        }
         val frames = AtomicInteger()
         val intent = requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
         context.startActivity(intent.putExtra(EXTRA_PENDING_NAVIGATION_ROUTE, ScreenRoutes.OfflineVideoPlayer.createRoute(taskId)))
@@ -144,6 +149,11 @@ class BackgroundAudioLifecycleEmulatorTest {
             "suppression=${player.playbackSuppressionReason} position=${player.currentPosition} error=${player.playerError} " +
             "background=${BackgroundManager.isInBackground} keepAudio=${manager.shouldContinueBackgroundAudio()} " +
             "offloadMode=${params.audioOffloadPreferences.audioOffloadMode} sleepingForOffload=${player.isSleepingForOffload} " +
+            "mode=${manager.getCurrentMode()} active=${manager.isActive} leaving=${manager.isLeavingByNavigation} " +
+            "samePlayer=${manager.player === player} pip=${manager.shouldKeepPlaybackForPipTransition()} " +
+            "defaultAudio=${SettingsManager.getBackgroundPlaybackEnabledSync(context)} " +
+            "stopOnExit=${SettingsManager.getStopPlaybackOnExitSync(context)} " +
+            "effectiveAudio=${PlayerBackgroundPlaybackSessions.effective(player, "video:${manager.currentBvid}", SettingsManager.getBackgroundPlaybackEnabledSync(context))} " +
             "disabled=${params.disabledTrackTypes} audio=${selected(C.TRACK_TYPE_AUDIO)} video=${selected(C.TRACK_TYPE_VIDEO)} " +
             "audioBuffers=${renderedAudioBuffers()}"
     }
