@@ -7,7 +7,7 @@ permissions:
 jobs:
   android-e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       CI: 'true'
       NATIVE_TARGET: arm64-v8a
@@ -51,9 +51,7 @@ jobs:
             echo "Excluded from this scoped CI run: $test" | tee -a e2e-evidence/test-scope.txt
             mv "$test_root/$test" "$RUNNER_TEMP/unrelated-android-tests/"
           done
-      - name: Build debug and instrumented APKs without changing app build configuration
-        run: ./gradlew --no-daemon --max-workers=4 :app:assembleDebug :app:assembleDebugAndroidTest
-      - name: Start Android, install APKs, cold launch and exercise background playback
+      - name: Boot Android, build and install APKs, cold launch and verify playback
         shell: bash
         run: |
           set -euo pipefail
@@ -64,17 +62,41 @@ jobs:
           signer="$ANDROID_HOME/build-tools/37.0.0/apksigner"
           package_name=com.android.purebilibili.debug
           a() { "$adb" -s emulator-5554 "$@"; }
-          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name bilipai-api36 --package "system-images;android-36;google_apis;x86_64"
-          "$ANDROID_HOME/emulator/emulator" -avd bilipai-api36 -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader >e2e-evidence/emulator.log 2>&1 &
-          trap 'a logcat -d -s BiliPaiEmulatorE2E AndroidRuntime >e2e-evidence/android-log.txt || true; a emu kill || true' EXIT
-          timeout 300 "$adb" -s emulator-5554 wait-for-device
-          timeout 300 bash -c 'until [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          export ANDROID_USER_HOME="$RUNNER_TEMP/bilipai-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          emulator="$ANDROID_HOME/emulator/emulator"
+          avd_name=bilipai-api36
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name "$avd_name" --path "$ANDROID_AVD_HOME/$avd_name.avd" --package "system-images;android-36;google_apis;x86_64" <<< no
+          "$emulator" -list-avds | tee e2e-evidence/avds.txt
+          grep -Fxq "$avd_name" e2e-evidence/avds.txt
+          "$emulator" -avd "$avd_name" -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader >e2e-evidence/emulator.log 2>&1 &
+          emu_pid=$!
+          cleanup() {
+            exit_code=$?
+            timeout 10 "$adb" -s emulator-5554 logcat -d -s BiliPaiEmulatorE2E AndroidRuntime >e2e-evidence/android-log.txt 2>&1 || true
+            cat e2e-evidence/android-log.txt
+            if (( exit_code != 0 )); then tail -120 e2e-evidence/emulator.log; fi
+            timeout 5 "$adb" -s emulator-5554 emu kill || kill "$emu_pid" 2>/dev/null || true
+            return "$exit_code"
+          }
+          trap cleanup EXIT
+          "$adb" start-server
+          boot_ok=0
+          for attempt in {1..90}; do
+            kill -0 "$emu_pid" || { echo "Android emulator terminated before boot"; exit 1; }
+            boot="$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [[ "$boot" == 1 ]]; then boot_ok=1; break; fi
+            sleep 3
+          done
+          [[ "$boot_ok" == 1 ]]
           {
             a shell getprop ro.product.manufacturer
             a shell getprop ro.build.version.release
             a shell getprop ro.product.cpu.abilist
           } | tee e2e-evidence/device.txt
           grep -q arm64-v8a e2e-evidence/device.txt
+          ./gradlew --no-daemon --max-workers=4 :app:assembleDebug :app:assembleDebugAndroidTest
           debug_apk="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
           test_apk="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)"
           test -s "$debug_apk" && test -s "$test_apk"
