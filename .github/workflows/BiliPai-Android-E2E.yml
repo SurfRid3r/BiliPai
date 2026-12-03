@@ -122,6 +122,8 @@ jobs:
           a shell am instrument -w -r -e class com.android.purebilibili.feature.video.BackgroundAudioLifecycleEmulatorTest "$test_package/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee e2e-evidence/instrumentation.txt
           grep -Eq '^OK \(1 test\)' e2e-evidence/instrumentation.txt
           ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED' e2e-evidence/instrumentation.txt
+          cp "$debug_apk" e2e-evidence/BiliPai-debug.apk
+          (cd e2e-evidence && sha256sum BiliPai-debug.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
