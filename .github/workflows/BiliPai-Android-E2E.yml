@@ -118,6 +118,16 @@ jobs:
           a shell pidof "$package_name"
           a shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F "$package_name"
           a shell am force-stop "$package_name"
+          # Seed a completed download in the disposable emulator before the next process reads it.
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y ffmpeg; fi
+          assets=app/src/debug/assets
+          ffmpeg -hide_banner -loglevel error -stream_loop 3 -i "$assets/player_speed_video.mp4" -stream_loop 3 -i "$assets/player_speed_hires.flac" -map 0:v:0 -map 1:a:0 -t 120 -c:v copy -c:a aac "$RUNNER_TEMP/local-av.mp4"
+          a shell run-as "$package_name" mkdir -p files
+          a shell -T run-as "$package_name" tee files/local-av.mp4 < "$RUNNER_TEMP/local-av.mp4" >/dev/null
+          cat > "$RUNNER_TEMP/download_tasks.json" <<EOF
+          [{"bvid":"BV1E2ETest01","cid":1,"title":"Local A/V fixture","cover":"","ownerName":"","ownerFace":"","duration":120,"quality":16,"qualityDesc":"local","videoUrl":"","audioUrl":"","status":"COMPLETED","progress":1.0,"filePath":"/data/user/0/$package_name/files/local-av.mp4"}]
+          EOF
+          a shell -T run-as "$package_name" tee files/download_tasks.json < "$RUNNER_TEMP/download_tasks.json" >/dev/null
           test_package="$("$aapt" dump badging "$test_apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
           a shell am instrument -w -r -e class com.android.purebilibili.feature.video.BackgroundAudioLifecycleEmulatorTest "$test_package/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee e2e-evidence/instrumentation.txt
           grep -Eq '^OK \(1 test\)' e2e-evidence/instrumentation.txt
