@@ -67,6 +67,10 @@ check_playback() {
   grep -q 'returned to foreground with A/V passed' "$out/playback.txt"
 }
 
+# Restore upstream context before applying the PR diff, then inject the same hooks again.
+git diff -- app/src/main/java > "$RUNNER_TEMP/diagnostic-hooks.diff"
+test -s "$RUNNER_TEMP/diagnostic-hooks.diff"
+
 status=0
 for variant in baseline candidate; do
   out="device-diagnostics/$variant"
@@ -75,7 +79,9 @@ for variant in baseline candidate; do
   if [[ "$variant" == candidate ]]; then
     candidate=true
     cp "$RUNNER_TEMP/diagnostics/background-audio.diff" "$out/"
+    git apply --reverse "$RUNNER_TEMP/diagnostic-hooks.diff"
     git apply "$out/background-audio.diff"
+    python3 "$RUNNER_TEMP/diagnostics/inject-audio-probe.py" "$RUNNER_TEMP/diagnostics/AudioOutputProbe.kt"
   fi
   echo "$REVISION $variant" | tee "$out/source.txt"
   ./gradlew --init-script "$RUNNER_TEMP/bilipai-sharedview.init.gradle" --no-daemon --max-workers=4 :app:assembleDebug :app:assembleDebugAndroidTest
